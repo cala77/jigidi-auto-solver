@@ -85,6 +85,44 @@
     };
   }
 
+  // In a hidden tab or covered window the browser slows timers to a crawl and stops animation
+  // frames. To keep solving there, take time from a worker, whose timers are not slowed down, and
+  // run the frames the browser holds back.
+  const alarms = new Map();
+  let alarmId = 0, worker = null;
+  try {
+    const src = 'onmessage = (e) => setTimeout(() => postMessage(e.data[0]), e.data[1]);';
+    worker = new Worker(URL.createObjectURL(new Blob([src], { type: 'text/javascript' })));
+    worker.onmessage = (e) => { const f = alarms.get(e.data); alarms.delete(e.data); if (f) f(); };
+    worker.onerror = () => { worker = null; alarms.clear(); };
+  } catch (e) { worker = null; }
+  S.sleep = (ms) => new Promise((resolve) => {
+    setTimeout(resolve, ms);                      // still works if the page forbids workers
+    if (worker) { alarms.set(++alarmId, resolve); worker.postMessage([alarmId, ms]); }
+  });
+
+  const oFrame = W.requestAnimationFrame, oCancel = W.cancelAnimationFrame;
+  const frames = new Map();                       // frame id -> [callback, time it was requested]
+  W.requestAnimationFrame = function (f) {
+    const id = oFrame.call(W, (t) => { frames.delete(id); f(t); });
+    frames.set(id, [f, performance.now()]);
+    return id;
+  };
+  W.cancelAnimationFrame = function (id) { frames.delete(id); return oCancel.call(W, id); };
+  // Run overdue frames: all of them in a hidden page, otherwise only if the browser stalls.
+  const runFrames = () => {
+    const now = performance.now(), patience = document.hidden ? 0 : 100;
+    for (const [id, [f, since]] of [...frames]) {
+      if (now - since < patience || !frames.delete(id)) continue;
+      oCancel.call(W, id);
+      try { f(now); } catch (e) { console.error(e); }
+    }
+  };
+  // Only while solving: otherwise the game is left to the browser's own schedule.
+  S.keepAwake = async () => {
+    while (S.busy) { await S.sleep(16); runFrames(); }
+  };
+
   // Jigidi cuts pieces in one of two ways. Either it reuses a scratch canvas (putImageData, then the
   // image, then a copy onto the piece's canvas), or it draws the image straight onto the piece's own
   // canvas and only then calls putImageData on it. For the second way, remember the first image drawn
@@ -163,6 +201,7 @@
       `cut ${S.n + 1} | offsets ${S.off.length} | piece canvases ${S.piece.size} | drawn ${S.pos.size}`
         + ` | listeners ${S.L.length} | clicks ${D.clicks} | button ${hit}`,
       `hooks ${P.putImageData === put ? 'ok' : 'replaced'}/${P.drawImage === draw ? 'ok' : 'replaced'}`
+        + ` | clock ${worker ? 'worker' : 'timers only'}`
         + ` | contexts ${JSON.stringify(D.ctx)}${D.err ? ' | error ' + D.err : ''}`,
       `canvases ${[...document.querySelectorAll('canvas')].map(tag).join(' ')}`,
       'calls:', ...Object.entries(D.calls).sort((x, y) => y[1] - x[1]).slice(0, 20).map(([k, v]) => `  ${v}x ${k}`),
@@ -176,7 +215,7 @@
 // Solver: uses the data collected by core.js (window.__jas).
 (function () {
   const S = window.__jas;
-  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  const sleep = S.sleep;
   const canvas = () => [...document.querySelectorAll('canvas')].find((c) => c.isConnected && c.width > 200);
   const frame = () => new Promise((r) => requestAnimationFrame(r));
   const TIMING = { settle: 60, noDrawWait: 500, maxWait: 1500 };
@@ -193,8 +232,7 @@
   // Wait until the board has caught up with our input: at least `settle` ms, then until two frames
   // in a row bring no new piece draw (but no longer than `maxWait` ms). `since` is S.drawTick from
   // before the input; if nothing has been drawn since then, allow `noDrawWait` ms for a slow redraw.
-  // Frames stop in a hidden or covered tab, so the solver pauses there instead of reading stale
-  // positions.
+  // In a hidden or covered tab the frames come from S.keepAwake.
   async function redrawn(since, cfg) {
     const t0 = performance.now();
     await sleep(cfg.settle);
@@ -478,6 +516,7 @@
       if (S.late()) { st.textContent = S.lateMsg; return; }
       if (!ready()) { st.textContent = 'Still loading (or Bingo Solver is active: turn it off).'; return; }
       stop = false; go.style.display = 'none'; stopB.style.display = ''; S.busy = true;
+      S.keepAwake();
       const t0 = Date.now();
       try {
         const r = await S.solve({ log: (m) => { st.textContent = m; }, stop: () => stop });

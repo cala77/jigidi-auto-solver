@@ -31,7 +31,7 @@ The script has to start before Jigidi's own code. With Tampermonkey's default se
 
 While the solver runs, your own mouse and touch input on the puzzle is ignored, so moving the mouse cannot disturb it. The panel stays clickable.
 
-Keep the puzzle visible while it is being solved. The solver waits for the board to redraw after every move, so it pauses in a hidden tab or a covered window.
+The solver is designed to keep running when you switch to another tab or window. Do not close or reload the puzzle tab while it works.
 
 When it is done, the panel shows how many pieces were placed and how long it took.
 
@@ -47,6 +47,7 @@ The script runs at `document-start`, before Jigidi's own game code, and hooks a 
 - **Canvas hooks** (`putImageData` / `drawImage`) record how Jigidi cuts each piece from the source image. That offset reveals each piece's position in the solution, and every redraw reveals where the piece currently sits on the board.
   Jigidi does not cut pieces the same way for everyone: either on a shared scratch canvas, or on each piece's own canvas. The script recognises both.
 - **Event listener hook** captures the game's mouse and pointer handlers, so the script can feed them drag events directly.
+- **Animation frame hook** lets the script run the game's frames itself while it solves in a hidden tab, where the browser would hold them back. A web worker provides the timing.
 
 To solve, it:
 
