@@ -13,6 +13,15 @@ Handy for geocaching mystery caches that hide the coordinates in a Jigidi puzzle
 
 Your userscript manager checks the source you installed from, so new versions arrive automatically.
 
+### Required for Tampermonkey in Chrome
+
+The script has to start before Jigidi's own code. With Tampermonkey's default settings, Chrome may inject it too late.
+
+1. Open the Tampermonkey **Dashboard** and go to the **Settings** tab.
+2. Set **Config mode** to **Advanced**, otherwise the next option is hidden.
+3. Among the expert settings, set **Content Script API** to **UserScripts API Dynamic** and save.
+4. Restart the browser and reload the puzzle.
+
 ## Usage
 
 1. Open any puzzle on `https://www.jigidi.com/solve/...`.
@@ -21,6 +30,8 @@ Your userscript manager checks the source you installed from, so new versions ar
 4. Click **Solve puzzle**. Click **Stop** at any time to halt.
 
 While the solver runs, your own mouse and touch input on the puzzle is ignored, so moving the mouse cannot disturb it. The panel stays clickable.
+
+Keep the puzzle visible while it is being solved. The solver waits for the board to redraw after every move, so it pauses in a hidden tab or a covered window.
 
 When it is done, the panel shows how many pieces were placed and how long it took.
 
@@ -50,6 +61,7 @@ Correctness is judged the way Jigidi judges it: by how the pieces sit relative t
 
 ## Troubleshooting
 
+- **"Script started too late"**: the script was injected after Jigidi had already set up its mouse handlers. In Chrome with Tampermonkey, follow [Required for Tampermonkey in Chrome](#required-for-tampermonkey-in-chrome). You can check the result in the console (F12): `__jas.L.length` should be greater than 0.
 - **"Still loading"**: wait a moment and try again. If it persists, reload the page. The script must be active *before* the puzzle loads.
 - **"Pieces not recognised"** (or the panel never gets past *"Waiting for the puzzle to load…"*): your browser gets a version of Jigidi the script does not understand yet. Press F12, open the **Console** tab, type `copy(__jas.report())` and press Enter. This copies a short diagnostic report to your clipboard. Please paste it into an [issue](https://github.com/WorlockM/jigidi-auto-solver/issues). Firefox may ask you to type `allow pasting` first.
 - **Other Jigidi scripts** (for example a "Bingo Solver" that recolors pieces) interfere with piece detection. Disable them while using this script.

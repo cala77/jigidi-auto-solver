@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Jigidi Auto Solver
 // @namespace    https://github.com/WorlockM/jigidi-auto-solver
-// @version      1.4.3
+// @version      1.4.4
 // @description  Solves Jigidi puzzles automatically: pieces are dragged into place one by one.
 // @match        https://www.jigidi.com/solve/*
 // @match        https://www.jigidi.com/*/solve/*
@@ -178,6 +178,36 @@
   const S = window.__jas;
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   const canvas = () => [...document.querySelectorAll('canvas')].find((c) => c.isConnected && c.width > 200);
+  const frame = () => new Promise((r) => requestAnimationFrame(r));
+  const TIMING = { settle: 60, noDrawWait: 500, maxWait: 1500 };
+
+  // True when the board is there but we never saw the game listen to it: the script was injected
+  // after Jigidi had bound its handlers, so there is nothing we can drag with.
+  const LATE = 'Script started too late. In Tampermonkey, set "Content Script API" to "UserScripts API Dynamic", '
+    + 'then restart the browser (see README).';
+  const late = () => {
+    const c = canvas();
+    return !!c && !S.L.some((l) => l.t === 'mousedown' && l.target === c);
+  };
+
+  // Wait until the board has caught up with our input: at least `settle` ms, then until two frames
+  // in a row bring no new piece draw (but no longer than `maxWait` ms). `since` is S.drawTick from
+  // before the input; if nothing has been drawn since then, allow `noDrawWait` ms for a slow redraw.
+  // Frames stop in a hidden or covered tab, so the solver pauses there instead of reading stale
+  // positions.
+  async function redrawn(since, cfg) {
+    const t0 = performance.now();
+    await sleep(cfg.settle);
+    let last = S.drawTick;
+    for (let frames = 1, still = 0; ; frames++) {
+      await frame();
+      still = S.drawTick === last ? still + 1 : 0;
+      last = S.drawTick;
+      if (frames < 2) continue;
+      const waited = performance.now() - t0;
+      if (waited >= cfg.maxWait || (last === since ? waited >= cfg.noDrawWait : still >= 2)) return;
+    }
+  }
 
   function trusted(type, x, y, buttons, target) {
     const e = new MouseEvent(type, { bubbles: true, cancelable: true, clientX: x, clientY: y, screenX: x, screenY: y, button: 0, buttons, view: window });
@@ -204,6 +234,7 @@
 
   async function dragClient(a, b, cfg) {
     const isC = (t) => t === canvas();
+    const since = S.drawTick;
     call('mousemove', a.x, a.y, 0, (t) => t === document);
     await sleep(cfg.stepDelay);
     call('mousedown', a.x, a.y, 1, isC);
@@ -214,7 +245,7 @@
     }
     await sleep(cfg.stepDelay);
     call('mouseup', b.x, b.y, 0, (t) => t === window);
-    await sleep(cfg.settle);
+    await redrawn(since, cfg);
   }
 
   const snap = () => new Map([...S.pos].map(([k, v]) => [k, { x: v.x, y: v.y }]));
@@ -231,10 +262,11 @@
     const id = dir < 0 ? 'game-zoom-out' : 'game-zoom-in';
     const l = S.L.find((l) => l.t === 'mousedown' && l.target.id === id);
     if (!l) return false;
+    const since = S.drawTick;
     l.f.call(l.target, trusted('mousedown', 0, 0, 1, l.target));
     await sleep(ms);
     call('mouseup', 0, 0, 0, (t) => t === window);
-    await sleep(600);
+    await redrawn(since, { ...TIMING, settle: 600, maxWait: 2000 });
     return true;
   }
 
@@ -255,7 +287,8 @@
   }
 
   async function solve(opts = {}) {
-    const cfg = Object.assign({ stepDelay: 12, moveSteps: 5, settle: 60, margin: 20, maxTries: 12, passes: 2, log: () => {} }, opts);
+    const cfg = Object.assign({ stepDelay: 12, moveSteps: 5, ...TIMING, margin: 20, maxTries: 12, passes: 2, log: () => {} }, opts);
+    if (late()) throw new Error(LATE);
     const N = S.off.length;
     const d = dims(N);
     if (!d || N === 0 || d.cols * d.rows !== N) throw new Error(`Puzzle not recognized (pieces=${N}, dims=${JSON.stringify(d)})`);
@@ -410,6 +443,8 @@
 
   S.solve = solve;
   S.zoom = zoom;
+  S.late = late;
+  S.lateMsg = LATE;
 })();
 
 
@@ -431,13 +466,16 @@
     const ready = () => S.off.length > 1 && S.pos.size === S.off.length;
     const opened = Date.now();
     const iv = setInterval(() => {
-      if (ready()) { st.textContent = S.off.length + ' pieces found. Ready!'; clearInterval(iv); }
+      // Keep polling while "late": the game may simply not have bound its handlers yet.
+      if (S.late() && (ready() || Date.now() - opened > 10000)) st.textContent = S.lateMsg;
+      else if (ready()) { st.textContent = S.off.length + ' pieces found. Ready!'; clearInterval(iv); }
       // Pieces were cut long ago but never recognised: point the user at the bug report.
       else if (S.n >= 0 && Date.now() - opened > 30000 && !S.diag.clicks) st.textContent = 'Pieces not recognised. Please report the output of copy(__jas.report()) from the console (F12).';
     }, 500);
     stopB.onclick = () => { stop = true; };
     go.onclick = async () => {
       S.diag.clicks++;
+      if (S.late()) { st.textContent = S.lateMsg; return; }
       if (!ready()) { st.textContent = 'Still loading (or Bingo Solver is active: turn it off).'; return; }
       stop = false; go.style.display = 'none'; stopB.style.display = ''; S.busy = true;
       const t0 = Date.now();
